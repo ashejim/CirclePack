@@ -9,11 +9,18 @@ keeps its typography and its layout.
 Two outputs:
 
   * still candidates (A-E), from a 'stills' run, and
-  * Owl_Splash.gif -- the whole splash with the owl waving, composited frame by
-    frame from a 'waveloop' run.  The border and the text are identical in every
-    frame, so GIF frame-differencing keeps it small.
+  * Owl_Splash.gif -- the whole splash, animated, composited frame by frame from
+    a run of OwlAnim.  The border and the text are identical in every frame, so
+    GIF frame-differencing keeps it small.
 
-Usage:  python make_splash.py <stills dir> <out dir> [waveloop dir]
+    "once" mode takes a full run (render/turn/wave) and writes a GIF with NO
+    netscape loop extension, so it plays through and stops on its last frame;
+    Owl_Splash_end.png is that frame, which the splash swaps in when the user
+    clicks to skip.  "loop" mode takes a 'waveloop' run and writes an endless
+    cycle instead.
+
+Usage:
+  python make_splash.py <stills dir> <out dir> [frames dir] [once|loop]
 """
 import glob
 import sys
@@ -30,7 +37,14 @@ BW = OWL_BOX[2] - OWL_BOX[0]
 BH = OWL_BOX[3] - OWL_BOX[1]
 
 stills_dir, out_dir = sys.argv[1], sys.argv[2]
-loop_dir = sys.argv[3] if len(sys.argv) > 3 else None
+anim_dir = sys.argv[3] if len(sys.argv) > 3 else None
+anim_mode = sys.argv[4] if len(sys.argv) > 4 else "once"
+
+# A full run is already framed consistently inside its square canvas, so it is
+# pasted whole rather than cropped to each frame's own bounding box -- cropping
+# per frame would re-centre and re-scale the owl on every frame.
+SQUARE = 344
+SQ_CX, SQ_CY = (PANEL[0] + PANEL[2]) // 2, (PANEL[1] + PANEL[3]) // 2
 
 
 def base():
@@ -95,37 +109,68 @@ e.save(f"{out_dir}/splash_E_inset.png")
 
 print("wrote 5 candidates to", out_dir)
 
-# ---- the animated splash: the whole thing, with the owl waving -------------
-if loop_dir:
-    files = sorted(glob.glob(f"{loop_dir}/f*.png"))
+# ---- the animated splash ---------------------------------------------------
+if anim_dir:
+    files = sorted(glob.glob(f"{anim_dir}/f*.png"))
     if not files:
-        sys.exit(f"no loop frames in {loop_dir}")
-    # one crop box and one scale for the whole loop -- cropping each frame to
-    # its own bbox would re-centre and re-scale the owl every frame, so the wave
-    # would come with a pulse
-    arts = [Image.open(f).convert("RGBA") for f in files]
-    box = arts[0].getbbox()
-    for a_ in arts[1:]:
-        b_ = a_.getbbox()
-        box = (min(box[0], b_[0]), min(box[1], b_[1]),
-               max(box[2], b_[2]), max(box[3], b_[3]))
-    w_, h_ = box[2] - box[0], box[3] - box[1]
-    sc = min(BW / w_, BH / h_)
-    size = (round(w_ * sc), round(h_ * sc))
+        sys.exit(f"no frames in {anim_dir}")
 
-    frames = []
-    for a_ in arts:
-        art = a_.crop(box).resize(size, Image.LANCZOS)
-        canvas = base()
-        paste(canvas, art, BCX, BCY)
-        frames.append(canvas)
+    def composite(path):
+        art = Image.open(path).convert("RGBA")
+        if anim_mode == "loop":
+            art = art.crop(LOOP_BOX).resize(LOOP_SIZE, Image.LANCZOS)
+            canvas = base()
+            paste(canvas, art, BCX, BCY)
+        else:
+            art = art.resize((SQUARE, SQUARE), Image.LANCZOS)
+            canvas = base()
+            paste(canvas, art, SQ_CX, SQ_CY)
+        return canvas
 
-    # one palette for the whole loop, so no frame shifts colour
-    montage = Image.new("RGB", (frames[0].width * 3, frames[0].height))
-    for i, k in enumerate((0, len(frames) // 3, 2 * len(frames) // 3)):
-        montage.paste(frames[k], (i * frames[0].width, 0))
+    if anim_mode == "loop":
+        # one crop box and one scale for the whole loop -- cropping each frame to
+        # its own bbox would re-centre and re-scale the owl every frame, so the
+        # wave would come with a pulse
+        boxes = [Image.open(f).convert("RGBA").getbbox() for f in files]
+        LOOP_BOX = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))
+        w_, h_ = LOOP_BOX[2] - LOOP_BOX[0], LOOP_BOX[3] - LOOP_BOX[1]
+        sc = min(BW / w_, BH / h_)
+        LOOP_SIZE = (round(w_ * sc), round(h_ * sc))
+
+    # palette from frames spread across the run, so no frame shifts colour
+    picks = [composite(files[i]) for i in
+             (0, len(files) // 4, len(files) // 2, 3 * len(files) // 4, -1)]
+    montage = Image.new("RGB", (picks[0].width * len(picks), picks[0].height))
+    for i, im in enumerate(picks):
+        montage.paste(im, (i * picks[0].width, 0))
     pal = montage.quantize(colors=32, method=Image.MEDIANCUT)
-    out = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
-    out[0].save(f"{out_dir}/Owl_Splash.gif", save_all=True, append_images=out[1:],
-                duration=42, loop=0, optimize=True, disposal=1)
-    print("wrote", f"{out_dir}/Owl_Splash.gif", len(out), "frames")
+
+    # quantize one frame at a time; a full run is hundreds of 804x400 frames
+    out = []
+    last = None
+    for f in files:
+        last = composite(f)
+        out.append(last.quantize(palette=pal, dither=Image.Dither.NONE))
+
+    # collapse runs of identical frames into one with a long delay.  Pillow's
+    # writer drops duplicates on its own but does NOT carry their time over, so
+    # every hold in the run would silently vanish.
+    keep, delays = [], []
+    for im in out:
+        if keep and im.tobytes() == keep[-1].tobytes():
+            delays[-1] += 40
+        else:
+            keep.append(im)
+            delays.append(40)
+
+    kw = {"loop": 0} if anim_mode == "loop" else {}
+    keep[0].save(f"{out_dir}/Owl_Splash.gif", save_all=True, append_images=keep[1:],
+                 duration=delays, optimize=True, disposal=1, **kw)
+    print("wrote", f"{out_dir}/Owl_Splash.gif", len(keep), "frames,",
+          sum(delays) / 1000.0, "s",
+          "(endless loop)" if anim_mode == "loop" else "(plays once)")
+
+    if anim_mode == "once":
+        last.save(f"{out_dir}/Owl_Splash_end.png")
+        print("wrote", f"{out_dir}/Owl_Splash_end.png")

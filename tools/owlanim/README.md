@@ -61,30 +61,61 @@ near 1.
 
 ## The splash screen
 
-`OwlSplashScreen` prefers `/Owl_Splash.gif` and falls back to `/Owl_Splash.png`,
-so the original still is intact and is what you get if the GIF is ever missing.
+`OwlSplashScreen` plays `Owl_Splash.gif` once and stops on its last frame. The
+splash comes down when **both** startup has finished and the animation has
+played out; clicking anywhere skips the rest of the animation and jumps to
+`Owl_Splash_end.png`, its final frame. If neither file is on the classpath it
+falls back to `Owl_Splash.png` and behaves exactly as it always did, so the
+original still is intact and nothing here is load-bearing.
 
-The animation is one flap of the wing as a seamless cycle (`waveloop` mode):
-`lift = mid + amp*cos(2*pi*t)`, which joins up with no seam and leaves the wing
-at rest at the top and bottom of each stroke. That shape matters here — the
-splash is disposed the moment startup finishes, so it gets cut off at an
-arbitrary point. A loop survives that; the 8-13 s cuts above would only ever
-show their first few seconds and never reach the owl.
+Waiting on the animation costs almost nothing in practice: `new CirclePack(1)`
+alone is ~12 s and the run is 13.4 s, so the animation is very nearly free.
 
-`make_splash.py` composites the frames into the existing splash: it repaints
-only the panel to the right of the text, so the border, the typography and the
-text position stay pixel-identical to what Ken set. It also writes five still
-candidates (A-E) — the sphere, the sphere with b small, sphere-and-owl,
-the waving owl alone, and the owl with a sphere inset — if you would rather have
-a still; drop the chosen one over `Owl_Splash.png` and delete the GIF.
+`make_splash.py` composites the frames into the existing splash, repainting only
+the panel to the right of the text, so the border, the typography and the text
+position stay pixel-identical to what Ken set. It has two modes:
 
-Two things to know if you touch the Swing side. The icon must be loaded **once**
-and kept: an animated GIF only keeps running if the same `Image` instance is
-drawn repeatedly with the component as its `ImageObserver`, and the old code
-built a new `ImageIcon` inside `paintComponent`, which restarts image production
-every repaint and freezes it on frame 0. And crop/scale the frames as a group,
-never per frame — cropping each to its own bounding box re-centres and re-scales
-the owl every frame, so the wave comes with a pulse.
+- `once` takes a full run (`render`/`turn`/`wave`) and writes a GIF with **no**
+  netscape loop extension, plus `Owl_Splash_end.png`. This is what ships.
+- `loop` takes a `waveloop` run and writes an endless cycle — the owl waving
+  while it loads, never ending. Swap to it by rebuilding with `loop` and
+  deleting `Owl_Splash_end.png`; the watchdog below covers the fact that an
+  endless GIF never reports finishing.
+
+It also writes five still candidates (A–E) — the sphere, the sphere with b
+small, sphere-and-owl, the waving owl alone, and the owl with a sphere inset —
+if a static splash is wanted instead; drop the chosen one over `Owl_Splash.png`
+and delete the GIF.
+
+### Four things that will bite you on the Swing side
+
+Each of these was a real bug, in this order:
+
+1. **Load the icon once and keep it.** An animated GIF only runs if the same
+   `Image` instance is drawn repeatedly with the component as its
+   `ImageObserver`. The old code built a new `ImageIcon` inside
+   `paintComponent`, which restarts image production on every repaint and
+   freezes it on frame 0.
+2. **Crop and scale frames as a group, never per frame.** Cropping each to its
+   own bounding box re-centres and re-scales the owl every frame, and the
+   animation comes with a pulse.
+3. **Dedupe frames yourself.** Pillow's writer drops frames identical to their
+   predecessor but does *not* carry their delay over, so every hold in the run
+   silently vanishes — 13.4 s of authored animation came out as 11.2 s.
+4. **AWT ends the animation early by one frame's delay.** `ALLBITS` arrives on
+   *reaching* the last frame, not after waiting out its delay, so the closing
+   hold is lost and the owl would settle and the splash vanish in the same
+   instant. `FINAL_DWELL_MS` puts that back, and doubles as what makes a click
+   read as "jump to the end" rather than "dismiss".
+
+There is also a watchdog (`ANIMATION_WATCHDOG_MS`, 30 s): if the end signal
+never arrives — a decoder that does not report it, or a GIF rebuilt as an
+endless loop — the splash would otherwise sit there for ever, on top, with
+CirclePack running invisibly behind it.
+
+Measured on a live window: plays through in 13345 ms against 13400 ms authored;
+a click at 2.5 s repaints 152964 pixels and releases the splash 550 ms later;
+with no GIF on the classpath it releases at once.
 
 ## Rebuilding
 
@@ -108,10 +139,17 @@ The splash screen, which needs both a `stills` run (for the A-E candidates) and
 a `waveloop` run (for the animation):
 
 ```sh
-java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim stills   out_stills 1000
-java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim waveloop out_loop    760
-python tools/owlanim/make_splash.py out_stills out_splash out_loop
-cp out_splash/Owl_Splash.gif src/main/resources/
+java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim stills out_stills 1000
+java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim wave   out_run    760
+python tools/owlanim/make_splash.py out_stills out_splash out_run once
+cp out_splash/Owl_Splash.gif out_splash/Owl_Splash_end.png src/main/resources/
+```
+
+For the endless waving loop instead:
+
+```sh
+java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim waveloop out_loop 760
+python tools/owlanim/make_splash.py out_stills out_splash out_loop loop
 ```
 
 (`OwlAnim` resolves `packings/Owl.p` relative to the working directory; pass a

@@ -98,7 +98,8 @@ public class CirclePackMain {
                         // System.out.println("[timing] done(): startCirclePack() returned at " + System.currentTimeMillis());
                         PackControl.scriptManager.populateDisplay();
                         // System.out.println("[timing] done(): populateDisplay() returned at " + System.currentTimeMillis());
-                        splash.setStatus("Ready", 100);
+                        splash.setStatus(splash.isAnimationFinished()
+                                ? "Ready" : "Ready - click to skip the animation", 100);
                     } catch (Exception e) {
                         e.printStackTrace();
                         // TODO: show an error dialog rather than failing silently
@@ -106,8 +107,13 @@ public class CirclePackMain {
                         // Startup's over (successfully or not) - openBrowserFrame()
                         // goes back to its own popup if the browser is opened later.
                         PackControl.startupSplash = null;
-                        // after the window is actually populated, the splash comes down.
-                        splash.dispose();
+                        // The window is populated, so startup is no longer what
+                        // holds the splash up - the animation is.  Let it play
+                        // out (a click skips to its last frame) and take the
+                        // splash down then.  Runs immediately if it is already
+                        // done, which is the usual case: startup is the slower
+                        // of the two.
+                        splash.whenAnimationFinished(splash::dispose);
                         // System.out.println("[timing] done(): splash disposed at " + System.currentTimeMillis());
                     }
                 }
