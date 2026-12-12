@@ -47,9 +47,14 @@ import packing.PackData;
  * cos(rho) = (1+k)/|n|, where k = |a|^2-r^2 and |n| = sqrt(4|a|^2+(k-1)^2).
  *
  * Usage:  java OwlAnim <mode> <outdir> [canvas px] [path to Owl.p]
- *            render   the full run, one PNG per frame
- *            start    candidate opening frames (lambda/centring sweep)
- *            wing     candidate wing lifts
+ *            render    the full run, one PNG per frame
+ *            turn      the same, opening on the far side (sideways turn)
+ *            wave      the same, b starting small, rolling top-over-bottom,
+ *                      ending with the owl waving
+ *            waveloop  one seamless flap of the wing, on transparency -- the
+ *                      splash screen's animation
+ *            stills    single high-resolution frames, on transparency
+ *            start / back / grid3 / wing / norm   parameter sweeps for tuning
  */
 public class OwlAnim {
 
@@ -77,6 +82,7 @@ public class OwlAnim {
 	// lift keyframes of the wave, and the frames spent reaching each
 	static final double[] WAVE_KEY = { LIFT, 0.03, LIFT, 0.03, LIFT, 0.0 };
 	static final int[] WAVE_LEN = { 22, 11, 11, 11, 11, 16 };
+	static final int WAVE_LOOP = 28; // frames in one flap of the splash-screen loop
 
 	// act 1's opening, and the cross-fade points along it.  The defaults are the
 	// first two cuts; 'wave' overrides them (see main) because it starts with a
@@ -310,6 +316,9 @@ public class OwlAnim {
 	/** draw circle b in ink, like any other circle of the packing */
 	static boolean bAsCircle = false;
 
+	/** render onto transparency instead of white (for compositing stills) */
+	static boolean transparentBg = false;
+
 	/** turn a cap's axis into camera coordinates */
 	static boolean camTipping = false;
 
@@ -332,12 +341,15 @@ public class OwlAnim {
 
 	static BufferedImage frame(double[] px, double[] py, double[] pr, double lambda,
 			double zoom, double ballAmt, double bAmt, double dx, double dy) {
-		BufferedImage img = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_RGB);
+		BufferedImage img = new BufferedImage(SIZE, SIZE,
+				transparentBg ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = img.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
-		g.setColor(Color.WHITE);
-		g.fillRect(0, 0, SIZE, SIZE);
+		if (!transparentBg) {
+			g.setColor(Color.WHITE);
+			g.fillRect(0, 0, SIZE, SIZE);
+		}
 		double cx = SIZE / 2.0 + dx, cy = SIZE / 2.0 + dy, sc = zoom;
 
 		if (ballAmt > 0.004) {
@@ -393,6 +405,16 @@ public class OwlAnim {
 		double c = (1 - lambda * lambda) / (1 + lambda * lambda);
 		double rho = Math.acos(Math.max(-1, Math.min(1, c)));
 		return (rho <= Math.PI / 2) ? Math.sin(rho) : 1.0;
+	}
+
+	/** {minx, maxx, miny, maxy} of the current plane picture */
+	static double[] planeBounds() {
+		double a = 9, b = -9, c = 9, d = -9;
+		for (int v = 1; v <= N; v++) {
+			a = Math.min(a, ex[v] - er[v]); b = Math.max(b, ex[v] + er[v]);
+			c = Math.min(c, ey[v] - er[v]); d = Math.max(d, ey[v] + er[v]);
+		}
+		return new double[] { a, b, c, d };
 	}
 
 	/** {half-extent, x-centre, y-centre} of the current plane picture */
@@ -502,6 +524,80 @@ public class OwlAnim {
 							new File(dir, String.format("s_l%04.2f_t%04.2f.png", lam, t)));
 				}
 			System.out.println("done start");
+			return;
+		}
+		if (mode.equals("waveloop")) {
+			// One flap of the wing as a seamless cycle, on transparency, for the
+			// splash screen.  lift = mid + amp*cos, so the loop joins up with no
+			// seam and the wing is at rest at the top and bottom of the stroke --
+			// which is what a wave actually does.
+			transparentBg = true;
+			double planeR0 = owlExtent(LAM1);
+			double hi = LIFT, lo = 0.03;
+
+			// frame once, on the union of the two extremes, so the owl does not
+			// jitter in the frame as the wing moves
+			double[] u = { 9, -9, 9, -9 };
+			for (double lf : new double[] { hi, lo }) {
+				setShape(1.0, lf);
+				double[] bb = planeBounds();
+				u[0] = Math.min(u[0], bb[0]); u[1] = Math.max(u[1], bb[1]);
+				u[2] = Math.min(u[2], bb[2]); u[3] = Math.max(u[3], bb[3]);
+			}
+			double half = Math.max((u[1] - u[0]) / 2, (u[3] - u[2]) / 2);
+			double zoom = 0.97 * (SIZE / 2.0) / (half * planeR0);
+			double dx = -(u[0] + u[1]) / 2 * planeR0 * zoom;
+			double dy = (u[2] + u[3]) / 2 * planeR0 * zoom;
+
+			int n = WAVE_LOOP;
+			double mid = (hi + lo) / 2, amp = (hi - lo) / 2;
+			for (int k = 0; k < n; k++) {
+				setShape(1.0, mid + amp * Math.cos(2 * Math.PI * k / n));
+				emit(dir, frame(ex, ey, er, LAM1, zoom, 0, 0, dx, dy));
+			}
+			transparentBg = false;
+			System.out.println("wrote " + frameNo + " loop frames to " + out);
+			return;
+		}
+		if (mode.equals("stills")) {
+			// single high-resolution frames from the run, on transparency, for
+			// compositing into other artwork (the splash screen, say)
+			transparentBg = true;
+			eyeMidY = (ey[EYE_R] + ey[EYE_L]) / 2;
+			mx = ex.clone(); my = ey.clone(); mr = er.clone();
+			double planeR0 = owlExtent(LAM1);
+
+			// the sphere, as act 1 opens: b a hemisphere-ish, eyes forward
+			double[][] q = discAut(mx, my, mr, 0, T0 * eyeMidY);
+			ImageIO.write(frame(q[0], q[1], q[2], LAM0,
+					0.93 * (SIZE / 2.0) / owlExtent(LAM0), 1, 1, 0, 0), "png",
+					new File(dir, "still_sphere.png"));
+
+			// the sphere with b small enough to pass for an ordinary circle
+			bAsCircle = true;
+			q = discAut(mx, my, mr, 0, T0_W * eyeMidY);
+			ImageIO.write(frame(q[0], q[1], q[2], LAM0_W,
+					0.93 * (SIZE / 2.0) / owlExtent(LAM0_W), 1, 1, 0, 0), "png",
+					new File(dir, "still_ball.png"));
+			bAsCircle = false;
+
+			// the max packing, flat on the disc
+			setShape(SIG0, 0);
+			double z = 0.93 * (SIZE / 2.0) / planeR0;
+			ImageIO.write(frame(ex, ey, er, LAM1, z, 0, 0, 0, 0), "png",
+					new File(dir, "still_disc.png"));
+
+			// Owl.p itself, and the splash pose
+			for (double[] spec : new double[][] { { 0, 0 }, { LIFT, 1 } }) {
+				setShape(1.0, spec[0]);
+				double[] bb = planeBox();
+				double zz = 0.95 * (SIZE / 2.0) / (bb[0] * planeR0);
+				ImageIO.write(frame(ex, ey, er, LAM1, zz, 0, 0,
+						-bb[1] * planeR0 * zz, bb[2] * planeR0 * zz), "png",
+						new File(dir, spec[1] == 0 ? "still_owl.png" : "still_wave.png"));
+			}
+			transparentBg = false;
+			System.out.println("done stills");
 			return;
 		}
 		if (mode.equals("grid3")) {

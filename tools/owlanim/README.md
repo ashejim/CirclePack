@@ -59,6 +59,33 @@ it the acts crawl where the packing is insensitive to the parameter and then
 lurch â€” the shape morph, for instance, does almost nothing until `sigma` is
 near 1.
 
+## The splash screen
+
+`OwlSplashScreen` prefers `/Owl_Splash.gif` and falls back to `/Owl_Splash.png`,
+so the original still is intact and is what you get if the GIF is ever missing.
+
+The animation is one flap of the wing as a seamless cycle (`waveloop` mode):
+`lift = mid + amp*cos(2*pi*t)`, which joins up with no seam and leaves the wing
+at rest at the top and bottom of each stroke. That shape matters here — the
+splash is disposed the moment startup finishes, so it gets cut off at an
+arbitrary point. A loop survives that; the 8-13 s cuts above would only ever
+show their first few seconds and never reach the owl.
+
+`make_splash.py` composites the frames into the existing splash: it repaints
+only the panel to the right of the text, so the border, the typography and the
+text position stay pixel-identical to what Ken set. It also writes five still
+candidates (A-E) — the sphere, the sphere with b small, sphere-and-owl,
+the waving owl alone, and the owl with a sphere inset — if you would rather have
+a still; drop the chosen one over `Owl_Splash.png` and delete the GIF.
+
+Two things to know if you touch the Swing side. The icon must be loaded **once**
+and kept: an animated GIF only keeps running if the same `Image` instance is
+drawn repeatedly with the component as its `ImageObserver`, and the old code
+built a new `ImageIcon` inside `paintComponent`, which restarts image production
+every repaint and freezes it on frame 0. And crop/scale the frames as a group,
+never per frame — cropping each to its own bounding box re-centres and re-scales
+the owl every frame, so the wave comes with a pulse.
+
 ## Rebuilding
 
 Needs the built CirclePack jar (`mvn package`) and Python with Pillow.
@@ -75,6 +102,16 @@ python tools/owlanim/makegif.py out_owlanim tools/owlanim/Owl_turn_to_splash.gif
 
 java  -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim wave out_owlanim 760
 python tools/owlanim/makegif.py out_owlanim tools/owlanim/Owl_wave.gif 520 40 32
+```
+
+The splash screen, which needs both a `stills` run (for the A-E candidates) and
+a `waveloop` run (for the animation):
+
+```sh
+java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim stills   out_stills 1000
+java -cp "build_owlanim;target/CirclePack-vbeta.jar" OwlAnim waveloop out_loop    760
+python tools/owlanim/make_splash.py out_stills out_splash out_loop
+cp out_splash/Owl_Splash.gif src/main/resources/
 ```
 
 (`OwlAnim` resolves `packings/Owl.p` relative to the working directory; pass a
@@ -98,6 +135,7 @@ arguments.
 | `LAM_BACK`, `HOLDB`, `TURN` | act 0 (`turn`) | far-side framing and how long the turn takes |
 | `LAM0_W`, `T0_W`, `HOLDB_W`, `TURN_W` | act 0 (`wave`) | how small b starts, and the roll |
 | `WAVE_KEY`, `WAVE_LEN` | act 3 (`wave`) | the beats of the wave |
+| `WAVE_LOOP` | `waveloop` | frames in one flap of the splash loop |
 | `LAM0` | act 1 start | how far the owl wraps round the sphere |
 | `T0` | act 1 start | how far the eyes are pulled to face the viewer |
 | `LIFT` | act 3 | how far the right wing comes up |
